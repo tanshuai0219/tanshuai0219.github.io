@@ -101,338 +101,226 @@ async function attachVoice(intro) {
   };
 }
 
-// Interactive rendering of "Infinite, 3D Head Scan" by Lee Perry-Smith.
-// www.triplegangers.com · CC BY 3.0 · GLB from three.js r169 examples.
-// The original mesh is resampled and shaded in the browser.
+// Multi-view reconstruction of Shuai Tan. The gzipped GLB contains a fitted
+// face, skin atlas, glasses, hair and four expression targets in metres.
 async function mountPortrait(stage) {
-  // Audio and captions also work when WebGL falls back to the photo.
   let voice;
   const introReady = attachVoice(document.querySelector('.intro')).catch(console.warn);
   const canvas = stage.querySelector('canvas');
-  const gl = canvas.getContext('webgl', { alpha: true, antialias: true });
-  if (!gl) throw new Error('WebGL unavailable');
-  const response = await fetch('head.b64');
-  if (!response.ok) throw new Error('Model unavailable');
-  const encoded = await response.text();
-  const file = Uint8Array.from(atob(encoded), c => c.charCodeAt(0)).buffer;
-  const jsonLength = new DataView(file).getUint32(12, true);
-  const model = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 20, jsonLength)));
-  function accessor(i, Type) {
-    const view = model.bufferViews[model.accessors[i].bufferView];
-    return new Type(file, 28 + jsonLength + view.byteOffset, view.byteLength / Type.BYTES_PER_ELEMENT);
+  const gl = canvas.getContext('webgl2', {alpha:true, antialias:true});
+  if (!gl) throw new Error('WebGL 2 unavailable');
+  const response = await fetch('shuai.b64');
+  if (!response.ok) throw new Error('Portrait unavailable');
+  const raw = Uint8Array.from(atob(await response.text()),c=>c.charCodeAt(0));
+  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const file = await new Response(stream).arrayBuffer();
+  const size = new DataView(file).getUint32(12,true);
+  const model = JSON.parse(new TextDecoder().decode(new Uint8Array(file,20,size)));
+  function read(i,Type=Float32Array) {
+    const item=model.bufferViews[i];
+    return new Type(file,28+size+item.byteOffset,item.byteLength/Type.BYTES_PER_ELEMENT);
   }
-  const indices = accessor(0, Uint16Array);
-  const positions = accessor(1, Float32Array);
-  const normals = accessor(2, Float32Array);
+  const data=(i,Type)=>read(model.accessors[i].bufferView,Type);
+  const {primitives:[part],extras}=model.meshes[0];
+  const at=part.attributes;
+  const indices=data(part.indices,Uint16Array);
+  const pos=data(at.POSITION),normal=data(at.NORMAL),uv=data(at.TEXCOORD_0),tint=data(at.COLOR_0,Uint8Array);
+  const changes=part.targets.map(target=>data(target.POSITION));
+  const tex=await createImageBitmap(new Blob([read(model.images[0].bufferView,Uint8Array)],{type:'image/jpeg'}));
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,tex);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  tex.close();
 
-  // On this scan the closed upper and lower lids overlap in space.
-  // Use their separate vertex loops to lift the upper lid over the globe.
-  const lids = new Float32Array(positions.length/3);
-  for (let i=0; i<lids.length; i++) {
-    const x=positions[3*i], y=positions[3*i+1], z=positions[3*i+2];
-    if (z<1.63 || y<1.4 || y>1.96) continue;
-    const u = (x>0 ? x-.51 : -x-.69)/.278;
-    if (Math.abs(u)>=1) continue;
-    const upper = (i>=406 && i<=625) || (i>=5099 && i<=5320) ||
-                  (y>1.71 && normals[3*i+2]>0);
-    const dy = y-(x>0 ? 1.616 : 1.635);
-    const falloff = Math.max(0,1-Math.abs(dy)/(upper ? .35 : .20));
-    const weight = (1-u*u)*Math.min(1,(z-1.63)*8)*falloff;
-    lids[i] = weight*(upper ? .156 : -.034);
-  }
-
-  // Weight triangles by area to distribute points evenly across the scan.
-  const areas = new Float32Array(indices.length / 3);
-  let total = 0;
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i]*3, b = indices[i+1]*3, c = indices[i+2]*3;
-    const x = positions[b]-positions[a], y = positions[b+1]-positions[a+1], z = positions[b+2]-positions[a+2];
-    const u = positions[c]-positions[a], v = positions[c+1]-positions[a+1], w = positions[c+2]-positions[a+2];
-    total += Math.hypot(y*w-z*v, z*u-x*w, x*v-y*u);
-    areas[i/3] = total;
-  }
-  const count = matchMedia('(max-width: 700px)').matches ? 95000 : 180000;
-  const points = new Float32Array(count * 8);
-  let triangle = 0;
-  for (let i = 0; i < count; i++) {
-    while (areas[triangle] < i / count * total) triangle++;
-    const a = indices[3*triangle]*3, b = indices[3*triangle+1]*3, c = indices[3*triangle+2]*3;
-    const r = Math.sqrt(Math.random()), s = Math.random();
-    for (let k = 0; k < 3; k++) {
-      points[i*8+k] = (1-r)*positions[a+k] + r*((1-s)*positions[b+k] + s*positions[c+k]);
-      points[i*8+k+3] = (1-r)*normals[a+k] + r*((1-s)*normals[b+k] + s*normals[c+k]);
+  // The same per-vertex expression deltas are interpolated for the point cloud.
+  const stride=24;
+  const verts=new Float32Array(pos.length/3*stride);
+  for(let i=0;i<pos.length/3;i++){
+    const a=i*stride;
+    for(let j=0;j<3;j++){
+      verts[a+j]=pos[i*3+j];
+      verts[a+3+j]=normal[i*3+j];
+      verts[a+6+j]=Math.pow(tint[i*4+j]/255,1/2.2);
+      changes.forEach((d,k)=>verts[a+12+k*3+j]=d[i*3+j]);
     }
-    points[i*8+6] = Math.random();
-    points[i*8+7] = (1-r)*lids[a/3] + r*((1-s)*lids[b/3] + s*lids[c/3]);
+    verts[a+9]=uv[2*i]; verts[a+10]=uv[2*i+1];
+    verts[a+11]=i>=extras.frames ? 2 : i>=extras.hair ? 1 : 0;
   }
-
-  const program = gl.createProgram();
-  function shader(type, source) {
-    const part = gl.createShader(type);
-    gl.shaderSource(part, source);
-    gl.compileShader(part);
-    if (!gl.getShaderParameter(part, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(part));
-    gl.attachShader(program, part);
+  const edges=[];
+  const areas=new Float32Array(indices.length/3);
+  let total=0;
+  for(let i=0;i<indices.length;i+=3){
+    const a=indices[i],b=indices[i+1],c=indices[i+2];
+    if(a<extras.locks || a>=extras.locksEnd) edges.push(a,b,b,c,c,a);
+    const x=pos[b*3]-pos[a*3],y=pos[b*3+1]-pos[a*3+1],z=pos[b*3+2]-pos[a*3+2];
+    const u=pos[c*3]-pos[a*3],v=pos[c*3+1]-pos[a*3+1],w=pos[c*3+2]-pos[a*3+2];
+    const weight=a>=extras.frames?4:pos[3*a+1]<-.12?.32:1;
+    areas[i/3]=total+=weight*Math.hypot(y*w-z*v,z*u-x*w,x*v-y*u);
   }
-  shader(gl.VERTEX_SHADER, `
-    attribute vec3 position, normal;
-    attribute float seed, lid;
-    uniform float openness;
-    uniform float yaw, pitch, time, aspect, scale;
-    uniform vec3 speech; // jaw opening, lip rounding, lip spreading
+  const count=matchMedia('(max-width:700px)').matches?78000:154000;
+  let points;
+  function cloud(){
+    const samples=new Float32Array(count*stride);
+    let k=0;
+    for(let i=0;i<count;i++){
+      while(areas[k]<total*i/count) k++;
+      const a=indices[3*k]*stride,b=indices[3*k+1]*stride,c=indices[3*k+2]*stride;
+      const r=Math.sqrt(Math.random()),s=Math.random();
+      for(let j=0;j<stride;j++) samples[i*stride+j]=(1-r)*verts[a+j]+r*((1-s)*verts[b+j]+s*verts[c+j]);
+      samples[i*stride+11]+=Math.random()*.85;
+    }
+    return buffer(samples);
+  }
+  const program=gl.createProgram();
+  function shader(type,source) {
+    const sh=gl.createShader(type);
+    gl.shaderSource(sh,source);
+    gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(program,sh);
+  }
+  shader(gl.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec3 position;
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec3 tint;
+    layout(location=3) in vec3 uvKind;
+    layout(location=4) in vec3 jaw;
+    layout(location=5) in vec3 pucker;
+    layout(location=6) in vec3 smile;
+    layout(location=7) in vec3 blink;
+    uniform vec4 expression;
+    uniform float yaw,pitch,time,aspect,scale;
     uniform mediump int mode;
-    varying vec4 color;
-    varying mediump vec2 mouth;
-    vec3 rotate(vec3 v) {
-      v.xz = mat2(cos(yaw),-sin(yaw),sin(yaw),cos(yaw))*v.xz;
-      v.yz = mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch))*v.yz;
-      return v;
+    out vec3 N,albedo;
+    out vec2 uv;
+    out float kind,opacity,scatter;
+    vec3 rotate(vec3 p){
+      p.xz=mat2(cos(yaw),-sin(yaw),sin(yaw),cos(yaw))*p.xz;
+      p.yz=mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch))*p.yz;
+      return p;
     }
-    void main() {
-      if (mode == 5) {
-        vec3 eye = rotate(position - vec3(0.,.58,0.));
-        gl_Position = vec4(eye.x/aspect,eye.y-.29,-eye.z*.4,3.86);
-        mouth = position.xy - (position.x>0. ? vec2(.505,1.684) : vec2(-.68,1.695));
-        color = vec4(.50,.47,.74,1.);
-        return;
+    void main(){
+      vec3 v=position+jaw*expression.x+pucker*expression.y+smile*expression.z+blink*expression.w;
+      vec3 p=rotate(v*100.+vec3(0.,1.,0.));
+      N=rotate(normal);
+      uv=uvKind.xy; kind=floor(uvKind.z+.001);
+      albedo=tint;
+      opacity=1.-smoothstep(12.,19.,-p.y);
+      scatter=0.;
+      if(mode==0){
+        float seed=fract(uvKind.z)/.85;
+        float id=fract(seed*9817.);
+        float tail=smoothstep(-1.,10.,p.x+sin(.6*p.y+.55*time));
+        float dust=pow(seed,16.-tail*12.)*(1.+tail*24.);
+        p.x+=dust*(.85+.28*sin(time*.5+id*6.28));
+        p.y+=dust*(.15*sin(p.x*.45+time*.48)+.34*(id-.5));
+        scatter=smoothstep(.05,3.,dust);
+        p.z+=.11+scatter*21.;
+        opacity*=.47+.53*id;
+        gl_PointSize=scale*(1.05+id*1.15+scatter);
       }
-      // Render the curved inner mouth behind the lips, with depth testing.
-      if (mode == 4) {
-        vec3 inner = rotate(position - vec3(0.,.58,0.));
-        gl_Position = vec4(inner.x/aspect,inner.y-.29,-inner.z*.4,3.86);
-        mouth = vec2(position.x+.055,position.y);
-        color = vec4(.033,.021,.076,1.);
-        return;
-      }
-      mouth = vec2(0.);
-      vec3 v = position;
-      v.y += lid*openness;
-      v.z -= max(lid,0.)*.21*openness*openness;
-      float cavity = 0.;
-      if (v.z > .1 && v.y < 1.05 && dot(speech,speech) > 0.) {
-        // The lips meet along a curved seam on this scan. Their normals
-        // point in opposite directions, even where the surfaces touch.
-        float x = v.x+.055;
-        float seam = .446-.22*x*x;
-        float dy = v.y-seam;
-        float center = 1.-smoothstep(.08,.57,abs(x));
-        float face = smoothstep(.1,1.93,v.z);
-        float lips = face*(1.-smoothstep(.08,.43,abs(dy)))*(1.-smoothstep(.36,.77,abs(x)));
-        float lower = 1.-smoothstep(-.018,.018,dy-.061*normal.y);
-        float jaw = mix(1.-smoothstep(-.5,.34,dy),lower,center);
-        float angle = .113*speech.x*jaw*face*(1.-smoothstep(1.,1.75,abs(x)));
-        // Pivot under the ears and blend into the cheeks and neck.
-        v.yz = mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*(v.yz-vec2(.8,.22))+vec2(.8,.22);
-        v.y += speech.x*center*lips*(.045-.075*lower);
-        v.x += x*lips*(.20*speech.z-.31*speech.y);
-        v.z += lips*(.15*speech.y-.035*speech.z);
-        v.y += lips*abs(x)*.11*speech.z;
-        cavity = smoothstep(.0,.18,speech.x)*center*
-          (1.-smoothstep(.02,.095,abs(dy)))*(1.-smoothstep(2.12,2.235,v.z+.24*x));
-      }
-      vec3 p = rotate(v - vec3(0.,.58,0.));
-      vec3 n = normalize(rotate(normal));
-      float edge = pow(1.0-abs(n.z), 2.);
-      float light = max(dot(n,normalize(vec3(-.65,.8,.56))),0.);
-      float fill = max(dot(n,normalize(vec3(.95,.3,-.12))),0.);
-      float height = smoothstep(-3.45,-1.15,p.y);
-      float front = smoothstep(-.08,.24,n.z);
-      vec3 violet = vec3(.50,.34,1.);
-      vec3 pearl = vec3(.84,.86,1.);
-      vec3 lit = pearl*pow(light,2.) + violet*(.78*fill+.14) + vec3(.44,.39,.9)*edge;
-      // Soften the specular strip on the inside edge of the lower lids.
-      lit *= 1.-.60*smoothstep(.25,.95,normal.y)*smoothstep(.005,.025,-lid)*openness;
-      if (mode == 0) {
-        // Loose particles stream away from the shadow side of the face.
-        float tail = smoothstep(-.25,2.1,p.x+.28*sin(3.*p.y+time*.54));
-        float dust = pow(seed, 14.-tail*11.) * (.35+tail*5.9);
-        float id = fract(seed*7919.);
-        p.x += dust*(.86+.25*sin(time*.45+id*6.28));
-        p.y += dust*(.18*sin(p.x*1.6+time*.45+p.y*1.2)+.28*(id-.5));
-        p.xy += vec2(sin(seed*1034.),cos(seed*713.))*pow(id,26.)*.48;
-        float scatter = smoothstep(.01,.7,dust);
-        color.rgb = mix(lit,vec3(.51,.38,1.),scatter);
-        color.a = height * mix(front,.8,scatter) * (.27+id*.55) * (1.-.21*scatter);
-        // Keep only the drifting trail free of the surface depth test.
-        p.z += .022 + 5.*scatter;
-        gl_PointSize = scale*(1.05+id*1.06+scatter*id);
-      } else if (mode == 1) {
-        p.z += .012;
-        color = vec4(lit*.94+.11, height*front*.95);
-      } else {
-        color = vec4(lit*.85+vec3(.03,.02,.07),height);
-        if (mode == 3) {
-          color.a *= .72 * (1.-smoothstep(.35,2.18,p.x));
-        }
-      }
-      color.rgb *= 1.-.97*cavity;
-      gl_Position = vec4(p.x/aspect,p.y-.29,-p.z*.4,3.86);
-    }
-  `);
-  shader(gl.FRAGMENT_SHADER, `
-    precision mediump float;
-    varying vec4 color;
-    varying mediump vec2 mouth;
+      if(mode==1)p.z+=.07;
+      gl_Position=vec4(p.x/aspect,p.y+1.55,-p.z*.4,15.65);
+    }`);
+  shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    uniform sampler2D atlas;
     uniform mediump int mode;
-    uniform mediump int style;
-    void main() {
-      if (mode == 5) {
-        vec2 uv = mouth;
-        float d = length(uv);
-        float rim = smoothstep(.09,.114,d);
-        float iris = 1.-smoothstep(.105,.116,d);
-        float pupil = 1.-smoothstep(.042,.049,d);
-        float shadow = (1.-.54*smoothstep(-.025,.09,uv.y))*
-                       (1.-.68*smoothstep(.11,.27,d));
-        vec3 tint = mix(vec3(.20,.16,.46),vec3(.055,.034,.16),rim);
-        float rays = cos(atan(uv.y,uv.x)*36.+d*41.);
-        tint *= .8+.2*rays+.45*smoothstep(.04,.084,d);
-        vec3 eye = mix(color.rgb,tint,iris);
-        eye = mix(eye,vec3(.018,.012,.056),pupil);
-        if (style == 1) {
-          vec2 grid = abs(fract(uv*18.)-.5);
-          float line = smoothstep(.42,.49,max(grid.x,grid.y));
-          eye = mix(vec3(.06,.045,.13),eye,.25+.7*line);
-          eye += vec3(.38,.30,.62)*(1.-smoothstep(.002,.008,abs(d-.101)));
+    in vec3 N,albedo;
+    in vec2 uv;
+    in float kind,opacity,scatter;
+    out vec4 pixel;
+    void main(){
+      vec3 n=normalize(N);
+      vec3 c=texture(atlas,uv).rgb*albedo;
+      float light=max(0.,dot(n,normalize(vec3(-.48,.72,.72))));
+      float rim=pow(1.-abs(n.z),2.6);
+      float fill=max(dot(n,normalize(vec3(.95,.34,-.25))),0.);
+      vec3 violet=vec3(.49,.33,.98), pearl=vec3(.9,.88,1.);
+      float a=opacity;
+      if(mode==2){
+        vec3 lit=c*(.75+.33*light)+violet*(.26*rim+.15*fill);
+        if(kind>1.5)lit=c*(.7+.42*light)+pearl*(.56*rim+.5*pow(light,9.));
+        if(kind>.5&&kind<1.5)lit+=pearl*(.065*light*light);
+        c=lit;
+      }else{
+        float tone=dot(c,vec3(.25,.6,.15));
+        vec3 lit=pearl*(.10+.87*light*light)+violet*(.26+.84*fill+rim);
+        if(mode==1)c=lit*.78+.19;
+        if(mode==3)c=lit*(.132+.69*tone);
+        if(mode==0){
+          c=mix(lit*(.32+tone),violet,scatter);
+          a*=1.-smoothstep(.2,.5,distance(gl_PointCoord,vec2(.5)));
         }
-        float glint = 1.-smoothstep(.009,.019,length(uv-vec2(-.029,.032)));
-        gl_FragColor = vec4(eye*shadow+glint*.88,1.);
-        return;
+        if(kind>1.5)c=pearl*(.52+.45*light);
       }
-      if (mode == 4) {
-        float x = mouth.x, y = mouth.y + .22*x*x;
-        float shade = 1.-smoothstep(.12,.48,abs(x));
-        float enamel = smoothstep(.355,.383,y)*(1.-smoothstep(.405,.47,y));
-        float ridge = .88-.16*cos(52.*x);
-        float tongue = smoothstep(.09,.18,y)*(1.-smoothstep(.18,.242,y));
-        vec3 interior = color.rgb + shade*(enamel*ridge*vec3(.52,.48,.68)+tongue*vec3(.17,.09,.23));
-        gl_FragColor = vec4(interior,1.);
-        return;
-      }
-      float alpha = color.a;
-      if (mode == 0) alpha *= 1.-smoothstep(.2,.5,distance(gl_PointCoord,vec2(.5)));
-      gl_FragColor = vec4(color.rgb * alpha, alpha);
-    }
-  `);
+      pixel=vec4(c*a,a);
+    }`);
   gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
   gl.useProgram(program);
-  function buffer(data, target = gl.ARRAY_BUFFER) {
-    const b = gl.createBuffer();
-    gl.bindBuffer(target, b);
-    gl.bufferData(target, data, gl.STATIC_DRAW);
-    return b;
+  function buffer(data,target=gl.ARRAY_BUFFER){
+    const obj=gl.createBuffer();
+    gl.bindBuffer(target,obj);gl.bufferData(target,data,gl.STATIC_DRAW);return obj;
   }
-  const vertices = buffer(positions), directions = buffer(normals), samples = buffer(points);
-  const faces = buffer(indices, gl.ELEMENT_ARRAY_BUFFER);
-  // Two curved eye surfaces inside the sockets, behind the moving lids.
-  const eyes = [];
-  for (const side of [1,-1]) {
-    for (let i=0; i<28; i++) {
-      const x = (i-14)*.02;
-      for (let j=0; j<16; j++) {
-        const y = (j-8)*.02;
-        for (const [dx,dy] of [[0,0],[1,0],[0,1],[1,0],[1,1],[0,1]]) {
-          const u=x+dx*.02, v=y+dy*.02;
-          const z=1.874-1.75*(u*u+v*v)-(side>0 ? .32:-.08)*u;
-          eyes.push((side>0 ? .51:-.69)+u, (side>0 ? 1.68:1.69)+v,z);
-        }
-      }
+  const surface=buffer(verts),faces=buffer(indices,gl.ELEMENT_ARRAY_BUFFER);
+  const lines=buffer(new Uint16Array(edges),gl.ELEMENT_ARRAY_BUFFER);
+  function bind(b){
+    gl.bindBuffer(gl.ARRAY_BUFFER,b);
+    for(let i=0;i<8;i++){
+      gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.FLOAT,false,stride*4,i*12);
     }
   }
-  const eyeSurface = buffer(new Float32Array(eyes)), eyelids = buffer(lids);
-  const inner = [];
-  for (let k=0; k<=24; k++) {
-    const x = (k/24-.5)*1.04, z = 2.025-.62*x*x-.16*x;
-    inner.push(x-.055,.56-.22*x*x,z, x-.055,.01-.22*x*x,z-.09);
+  const uniform=name=>gl.getUniformLocation(program,name);
+  const uMode=uniform('mode'),uYaw=uniform('yaw'),uPitch=uniform('pitch'),uTime=uniform('time'),uPose=uniform('expression');
+  const buttons=stage.querySelectorAll('[data-mode]'),play=stage.querySelector('.play');
+  let mode,t=0,yaw=-.34,pitch=-.02,drag,visible=false,frame,last,turn=0;
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let playing=!reduced,nextBlink=2.1;
+  function blink(){
+    const dt=t-nextBlink;
+    if(!playing||dt<0) return 0;
+    if(dt>.30){nextBlink=t+2.25+Math.random()*3.1;return 0}
+    const k=dt<.095?1-dt/.095:Math.max(0,(dt-.125)/.175);
+    return 1-k*k*(3-2*k);
   }
-  const mouthSurface = buffer(new Float32Array(inner));
-  const edges = new Uint16Array(indices.length*2);
-  for (let i=0; i<indices.length; i+=3) {
-    const [a,b,c] = indices.subarray(i,i+3);
-    edges.set([a,b,b,c,c,a], i*2);
-  }
-  const lines = buffer(edges, gl.ELEMENT_ARRAY_BUFFER);
-  function bind(name, b, size, stride=0, offset=0) {
-    const loc = gl.getAttribLocation(program, name);
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc,size,gl.FLOAT,false,stride,offset);
-  }
-  const uniform = name => gl.getUniformLocation(program, name);
-  const uMode = uniform('mode'), uTime = uniform('time'), uYaw = uniform('yaw'), uPitch = uniform('pitch');
-  const uSpeech = uniform('speech'), uOpen = uniform('openness'), uStyle = uniform('style');
-  const buttons = stage.querySelectorAll('[data-mode]');
-  const play = stage.querySelector('.play');
-  let mode, t=0, yaw=-.99, pitch=-.04, drag, visible=false, frame, last;
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let playing = !reduced;
-  let turn = 0;
-
-  // The blink clock follows the same pause and reduced-motion rules as rotation.
-  let nextBlink = 2.1;
-  function eyeOpen() {
-    const dt = t-nextBlink;
-    if (dt<0) return 1;
-    if (dt>.30) {
-      nextBlink = t + 2.25 + Math.random()*3.1;
-      return 1;
-    }
-    const k = dt<.095 ? 1-dt/.095 : Math.max(0,(dt-.125)/.175);
-    return k*k*(3-2*k);
-  }
-
-  function draw() {
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  function draw(){
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const pose=voice&&voice.active()?voice.pose():[.36,0,.50];
+    gl.uniform4f(uPose,...pose,blink());
     gl.uniform1f(uTime,t);
-    const speaking = voice && voice.active();
-    const pose = speaking ? voice.pose() : [0,0,0];
-    gl.uniform3f(uSpeech,...pose);
-    gl.uniform1f(uYaw,yaw + turn + (.21-.14*turn)*Math.sin(t*.46));
-    gl.uniform1f(uPitch,pitch + .065*Math.sin(t*.86));
-    gl.uniform1f(uOpen, playing ? eyeOpen() : 1);
-    gl.uniform1i(uStyle,mode);
+    gl.uniform1f(uYaw,yaw+turn+(.155-.26*turn)*Math.sin(t*.46));
+    gl.uniform1f(uPitch,pitch+.043*Math.sin(t*.86));
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    bind('normal',directions,3);
-    bind('lid',eyelids,1);
-    // Write the skin depth in every view so the far cheek, eye sockets
-    // and oral cavity never show through the face, even in profile.
-    bind('position',vertices,3);
+    bind(surface);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,faces);
-    gl.uniform1i(uMode,mode===2 ? 2 : 3);
-    if (mode===1) gl.colorMask(false,false,false,false);
-    gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
-    if (mode===1) gl.colorMask(true,true,true,true);
-    gl.uniform1i(uMode,5);
-    bind('position',eyeSurface,3);
-    gl.drawArrays(gl.TRIANGLES,0,eyes.length/3);
-    if (pose[0] > .01) {
-      gl.uniform1i(uMode,4);
-      bind('position',mouthSurface,3);
-      gl.drawArrays(gl.TRIANGLE_STRIP,0,inner.length/3);
-    }
-    if (mode===2) return;
+    gl.uniform1i(uMode,mode===2?2:3);
+    if(mode===1)gl.colorMask(false,false,false,false);
+    if(mode===1){
+      const next=extras.lockOffset+extras.lockCount;
+      gl.drawElements(gl.TRIANGLES,extras.lockOffset,gl.UNSIGNED_SHORT,0);
+      gl.drawElements(gl.TRIANGLES,indices.length-next,gl.UNSIGNED_SHORT,next*2);
+    }else gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
+    if(mode===2)return;
+    gl.colorMask(true,true,true,true);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE,mode===0 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFunc(gl.ONE,mode===0?gl.ONE:gl.ONE_MINUS_SRC_ALPHA);
     gl.uniform1i(uMode,mode);
-    if (mode===0) {
-      bind('position',samples,3,32);
-      bind('normal',samples,3,32,12);
-      bind('lid',samples,1,32,28);
+    if(mode===0){
+      if(!points)points=cloud();
+      bind(points);
       gl.drawArrays(gl.POINTS,0,count);
-    } else {
-      bind('position',vertices,3);
+    }else{
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,lines);
       gl.drawElements(gl.LINES,edges.length,gl.UNSIGNED_SHORT,0);
     }
     gl.depthMask(true);
   }
-  function select(i) {
-    mode = i;
+  function select(i){
+    mode=i;
     buttons.forEach((btn,j)=>btn.setAttribute('aria-pressed',j===i));
-    bind('seed',samples,1,32,24);
     draw();
   }
   function resize() {
@@ -444,7 +332,7 @@ async function mountPortrait(stage) {
     gl.uniform1f(uniform('scale'),Math.max(.8,canvas.height/550));
     draw();
   }
-  const facingOffset = () => voice && voice.active() ? .69 : 0;
+  const facingOffset = () => voice && voice.active() ? .30 : 0;
   function tick(now) {
     if (now-last >= 1000/32) {
       const dt = Math.min((now-last)/1000,.08);
@@ -472,7 +360,7 @@ async function mountPortrait(stage) {
       frame=requestAnimationFrame(tick);
     }
   }
-  select(0);
+  select(2);
   resize();
   stage.classList.add('ready');
   new ResizeObserver(resize).observe(canvas);
@@ -499,7 +387,7 @@ async function mountPortrait(stage) {
   canvas.onkeydown=e=>{
     if (!['ArrowRight','ArrowLeft','Home'].includes(e.key)) return;
     e.preventDefault();
-    if (e.key==='Home') {yaw=-.99;pitch=-.04}
+    if (e.key==='Home') {yaw=-.34;pitch=-.02}
     else yaw+=e.key==='ArrowRight'?.14:-.14;
     draw();
   };
