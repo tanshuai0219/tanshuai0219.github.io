@@ -92,7 +92,7 @@ body.studio {
 .studio .preview { aspect-ratio: 2.02; display: flex; align-items: start; gap: 6px; padding: 13px; position: relative; background-repeat: no-repeat; }
 .studio .fixtalk { background-size: 644%; background-position: 16.7% 51%; }
 .studio .animate-x { background-size: 330%; background-position: 17.2% 3.5%; }
-.studio .mimir { background-size: 535%; background-position: 73.8% 32.7%; }
+.studio .edtalk { background-size: 635%; background-position: 44.5% 51.3%; }
 .studio .preview::before { content:''; position:absolute; inset:0; background:linear-gradient(#04041066,transparent 55%,#0c0c1844); }
 .studio .preview span { position:relative; padding:4px 9px; border:1px solid #ffffff26; border-radius:6px; background:#0b0b19cf; font: 500 11px/1.45 ui-monospace,monospace; color:white; }
 .studio .preview span+span { color: #ffe4a5; }
