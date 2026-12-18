@@ -1,7 +1,113 @@
+// The MP3, captions, waveform and lip poses share a single audio timeline.
+// Poses are sampled from Kokoro phoneme durations and the speech envelope.
+async function attachVoice(intro) {
+  const response = await fetch('intro.json');
+  if (!response.ok) throw new Error('Introduction unavailable');
+  const {mp3, captions, peaks, fps, poses} = await response.json();
+  const audio = new Audio('data:audio/mpeg;base64,' + mp3.join(''));
+  const player = document.createElement('div');
+  player.className = 'voice';
+  player.innerHTML = `
+    <button type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 5v14l11-7z"/><path d="M6 5h4v14H6zM14 5h4v14h-4z"/>
+      </svg>
+      <span><b>Play intro</b><small>AI voice</small></span>
+    </button>
+    <div class="wave">
+      <div aria-hidden="true"></div>
+      <input type="range" min="0" step="0.01" value="0" aria-label="Introduction playback position">
+    </div>
+    <time></time>`;
+  const button = player.querySelector('button');
+  const label = button.querySelector('b');
+  const clock = player.querySelector('time');
+  const slider = player.querySelector('input');
+  const bars = player.querySelector('.wave div');
+  for (const peak of peaks) {
+    const bar = document.createElement('i');
+    bar.style.height = peak+'px';
+    bars.append(bar);
+  }
+  const transcript = document.createElement('span');
+  transcript.hidden = true;
+  transcript.id = 'intro-transcript';
+  transcript.textContent = captions.map(([,text]) => text).join(' ');
+  player.append(transcript);
+  button.setAttribute('aria-describedby',transcript.id);
+  const focus = intro.querySelector('.focus');
+  const caption = document.createElement('p');
+  caption.className = 'focus subtitle';
+  caption.hidden = true;
+  focus.after(caption);
+  const duration = () => Number.isFinite(audio.duration) ? audio.duration : poses.length/fps;
+  let updatePortrait = () => {};
+  const active = () => !audio.ended && (!audio.paused || audio.currentTime > 0);
+  function updatePlayer() {
+    const time = audio.ended ? 0 : audio.currentTime;
+    const length = duration();
+    slider.max = length;
+    slider.value = time;
+    slider.setAttribute('aria-valuetext', Math.round(time)+' of '+Math.round(length)+' seconds');
+    const progress = time/length * peaks.length;
+    Array.from(bars.children).forEach((bar,i) => {
+      bar.style.backgroundColor = i < progress ? '#cebaff' : '';
+    });
+    const remaining = Math.ceil(Math.max(0,length-time));
+    clock.textContent = '0:'+String(remaining).padStart(2,'0');
+    focus.hidden = active();
+    caption.hidden = !active();
+    if (active()) {
+      const cue = captions.filter(([start]) => start <= time).pop();
+      if (caption.textContent !== cue[1]) caption.textContent = cue[1];
+    }
+  }
+  function syncVoice() {
+    player.classList.toggle('speaking', !audio.paused);
+    label.textContent = !audio.paused ? 'Pause' : audio.ended ? 'Replay' : active() ? 'Resume' : 'Play intro';
+    updatePlayer();
+    updatePortrait();
+  }
+  button.onclick = async () => {
+    if (!audio.paused) return audio.pause();
+    try {
+      if (audio.ended) audio.currentTime = 0;
+      await audio.play();
+    } catch (err) {
+      if (err.name !== 'AbortError') label.textContent = 'Retry intro';
+    }
+  };
+  slider.oninput = () => {
+    audio.currentTime = Number(slider.value);
+    updatePlayer();
+    updatePortrait();
+  };
+  for (const event of ['play','pause','ended','seeked']) audio.addEventListener(event,syncVoice);
+  audio.ontimeupdate = updatePlayer;
+  audio.onloadedmetadata = updatePlayer;
+  window.addEventListener('pagehide', () => audio.pause());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) audio.pause(); });
+  updatePlayer();
+  intro.append(player);
+  return {
+    audio, active,
+    connect(callback) { updatePortrait = callback; callback(); },
+    pose() {
+      const frame = audio.currentTime * fps;
+      const i = Math.floor(frame), fraction = frame-i;
+      const a = poses[i] || [0,0,0], b = poses[i+1] || a;
+      return a.map((v,k) => (v+(b[k]-v)*fraction)/100);
+    }
+  };
+}
+
 // Interactive rendering of "Infinite, 3D Head Scan" by Lee Perry-Smith.
 // www.triplegangers.com · CC BY 3.0 · GLB from three.js r169 examples.
 // The original mesh is resampled and shaded in the browser.
 async function mountPortrait(stage) {
+  // Audio and captions also work when WebGL falls back to the photo.
+  let voice;
+  const introReady = attachVoice(document.querySelector('.intro')).catch(console.warn);
   const canvas = stage.querySelector('canvas');
   const gl = canvas.getContext('webgl', { alpha: true, antialias: true });
   if (!gl) throw new Error('WebGL unavailable');
@@ -55,15 +161,49 @@ async function mountPortrait(stage) {
     attribute vec3 position, normal;
     attribute float seed;
     uniform float yaw, pitch, time, aspect, scale;
+    uniform vec3 speech; // jaw opening, lip rounding, lip spreading
     uniform mediump int mode;
     varying vec4 color;
+    varying mediump vec2 mouth;
     vec3 rotate(vec3 v) {
       v.xz = mat2(cos(yaw),-sin(yaw),sin(yaw),cos(yaw))*v.xz;
       v.yz = mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch))*v.yz;
       return v;
     }
     void main() {
-      vec3 p = rotate(position - vec3(0.,.58,0.));
+      // Render the curved inner mouth behind the lips, with depth testing.
+      if (mode == 4) {
+        vec3 inner = rotate(position - vec3(0.,.58,0.));
+        gl_Position = vec4(inner.x/aspect,inner.y-.29,-inner.z*.4,3.86);
+        mouth = vec2(position.x+.055,position.y);
+        color = vec4(.033,.021,.076,1.);
+        return;
+      }
+      mouth = vec2(0.);
+      vec3 v = position;
+      float cavity = 0.;
+      if (v.z > .1 && v.y < 1.05 && dot(speech,speech) > 0.) {
+        // The lips meet along a curved seam on this scan. Their normals
+        // point in opposite directions, even where the surfaces touch.
+        float x = v.x+.055;
+        float seam = .446-.22*x*x;
+        float dy = v.y-seam;
+        float center = 1.-smoothstep(.08,.57,abs(x));
+        float face = smoothstep(.1,1.93,v.z);
+        float lips = face*(1.-smoothstep(.08,.43,abs(dy)))*(1.-smoothstep(.36,.77,abs(x)));
+        float lower = 1.-smoothstep(-.018,.018,dy-.061*normal.y);
+        float jaw = mix(1.-smoothstep(-.5,.34,dy),lower,center);
+        float angle = .113*speech.x*jaw*face*(1.-smoothstep(1.,1.75,abs(x)));
+        // Pivot under the ears and blend into the cheeks and neck.
+        v.yz = mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*(v.yz-vec2(.8,.22))+vec2(.8,.22);
+        v.y += speech.x*center*lips*(.045-.075*lower);
+        v.x += x*lips*(.20*speech.z-.31*speech.y);
+        v.z += lips*(.15*speech.y-.035*speech.z);
+        v.y += lips*abs(x)*.11*speech.z;
+        cavity = smoothstep(.0,.18,speech.x)*center*
+          (1.-smoothstep(.02,.095,abs(dy)))*(1.-smoothstep(2.12,2.235,v.z+.24*x));
+      }
+      vec3 p = rotate(v - vec3(0.,.58,0.));
       vec3 n = normalize(rotate(normal));
       float edge = pow(1.0-abs(n.z), 2.);
       float light = max(dot(n,normalize(vec3(-.65,.8,.56))),0.);
@@ -93,14 +233,26 @@ async function mountPortrait(stage) {
           color.a *= .72 * (1.-smoothstep(.35,2.18,p.x));
         }
       }
+      color.rgb *= 1.-.97*cavity;
       gl_Position = vec4(p.x/aspect,p.y-.29,-p.z*.4,3.86);
     }
   `);
   shader(gl.FRAGMENT_SHADER, `
     precision mediump float;
     varying vec4 color;
+    varying mediump vec2 mouth;
     uniform mediump int mode;
     void main() {
+      if (mode == 4) {
+        float x = mouth.x, y = mouth.y + .22*x*x;
+        float shade = 1.-smoothstep(.12,.48,abs(x));
+        float enamel = smoothstep(.355,.383,y)*(1.-smoothstep(.405,.47,y));
+        float ridge = .88-.16*cos(52.*x);
+        float tongue = smoothstep(.09,.18,y)*(1.-smoothstep(.18,.242,y));
+        vec3 interior = color.rgb + shade*(enamel*ridge*vec3(.52,.48,.68)+tongue*vec3(.17,.09,.23));
+        gl_FragColor = vec4(interior,1.);
+        return;
+      }
       float alpha = color.a;
       if (mode == 0) alpha *= 1.-smoothstep(.2,.5,distance(gl_PointCoord,vec2(.5)));
       gl_FragColor = vec4(color.rgb * alpha, alpha);
@@ -117,6 +269,12 @@ async function mountPortrait(stage) {
   }
   const vertices = buffer(positions), directions = buffer(normals), samples = buffer(points);
   const faces = buffer(indices, gl.ELEMENT_ARRAY_BUFFER);
+  const inner = [];
+  for (let k=0; k<=24; k++) {
+    const x = (k/24-.5)*1.04, z = 2.025-.62*x*x-.16*x;
+    inner.push(x-.055,.56-.22*x*x,z, x-.055,.01-.22*x*x,z-.09);
+  }
+  const mouthSurface = buffer(new Float32Array(inner));
   const edges = new Uint16Array(indices.length*2);
   for (let i=0; i<indices.length; i+=3) {
     const [a,b,c] = indices.subarray(i,i+3);
@@ -131,16 +289,38 @@ async function mountPortrait(stage) {
   }
   const uniform = name => gl.getUniformLocation(program, name);
   const uMode = uniform('mode'), uTime = uniform('time'), uYaw = uniform('yaw'), uPitch = uniform('pitch');
+  const uSpeech = uniform('speech');
   const buttons = stage.querySelectorAll('[data-mode]');
   const play = stage.querySelector('.play');
   let mode, t=0, yaw=-.99, pitch=-.04, drag, visible=false, frame, last;
-  let playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let playing = !reduced;
+  let turn = 0;
 
   function draw() {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.uniform1f(uTime,t);
-    gl.uniform1f(uYaw,yaw + .21*Math.sin(t*.46));
+    const speaking = voice && voice.active();
+    const pose = speaking ? voice.pose() : [0,0,0];
+    gl.uniform3f(uSpeech,...pose);
+    gl.uniform1f(uYaw,yaw + turn + (.21-.14*turn)*Math.sin(t*.46));
     gl.uniform1f(uPitch,pitch + .065*Math.sin(t*.86));
+    if (pose[0] > .01) {
+      gl.uniform1i(uMode,4);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      bind('position',mouthSurface,3);
+      // Wireframe mode only uses the depth to hide lines behind the lips.
+      if (mode === 1) gl.colorMask(false,false,false,false);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,inner.length/3);
+      if (mode === 1) {
+        gl.colorMask(true,true,true,true);
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+      }
+      bind('position',vertices,3);
+      gl.uniform1i(uMode,mode);
+    }
     if (mode === 0) {
       // A shaded underlay keeps facial features readable between samples.
       gl.uniform1i(uMode,3);
@@ -157,7 +337,11 @@ async function mountPortrait(stage) {
       gl.uniform1i(uMode,0);
       gl.drawArrays(gl.POINTS,0,count);
     }
-    else if (mode === 1) gl.drawElements(gl.LINES,edges.length,gl.UNSIGNED_SHORT,0);
+    else if (mode === 1) {
+      gl.drawElements(gl.LINES,edges.length,gl.UNSIGNED_SHORT,0);
+      gl.depthMask(true);
+      gl.disable(gl.DEPTH_TEST);
+    }
     else gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
   }
   function select(i) {
@@ -192,20 +376,30 @@ async function mountPortrait(stage) {
     gl.uniform1f(uniform('scale'),Math.max(.8,canvas.height/550));
     draw();
   }
+  const facingOffset = () => voice && voice.active() ? .69 : 0;
   function tick(now) {
     if (now-last >= 1000/32) {
-      t += Math.min((now-last)/1000,.08);
+      const dt = Math.min((now-last)/1000,.08);
+      if (playing && !drag) t += dt;
+      // Face the visitor while speaking. Keep manual rotation independent.
+      const target = facingOffset();
+      if (!drag && !reduced) turn += (target-turn)*(1-Math.exp(-7*dt));
       last=now;
       draw();
     }
-    frame=requestAnimationFrame(tick);
+    if (animate()) frame=requestAnimationFrame(tick);
+  }
+  function animate() {
+    if (voice && !voice.audio.paused) return true;
+    const target = facingOffset();
+    return !drag && (playing || (!reduced && Math.abs(target-turn)>.001));
   }
   function sync() {
     cancelAnimationFrame(frame);
     play.setAttribute('aria-label',playing?'Pause rotation':'Play rotation');
     play.title = play.getAttribute('aria-label');
     stage.classList.toggle('paused',!playing);
-    if (visible && playing && !drag && !document.hidden) {
+    if (visible && animate() && !document.hidden) {
       last=performance.now();
       frame=requestAnimationFrame(tick);
     }
@@ -216,6 +410,10 @@ async function mountPortrait(stage) {
   new ResizeObserver(resize).observe(canvas);
   new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;sync()}).observe(stage);
   document.addEventListener('visibilitychange',sync);
+  introReady.then(player => {
+    voice = player;
+    if (voice) voice.connect(() => {draw();sync()});
+  });
   play.onclick=()=>{playing=!playing;sync()};
   buttons.forEach((btn,i)=>btn.onclick=()=>select(i));
   canvas.onpointerdown=e=>{
