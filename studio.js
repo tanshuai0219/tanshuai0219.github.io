@@ -16,7 +16,7 @@
   const highlights = [
     ['FixTalk','ICCV 2025','Talking head generation','figs/FixTalk.png','Best Paper Finalist'],
     ['Animate-X','ICLR 2025','Character animation','figs/animate-x.png'],
-    ['Mimir','CVPR 2025','Text-to-video generation','figs/mimir.png']
+    ['EDTalk','ECCV 2024','Emotional talking head synthesis','figs/EDTalk.png','Oral']
   ];
   const title = table => table.querySelector('b').textContent.trim();
   for (const [name, venue, topic, image, award] of highlights) {
