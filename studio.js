@@ -1,12 +1,7 @@
 // Keep the academic page as the single source for both layouts.
 (function () {
   const view = new URLSearchParams(location.search).get('view');
-  let classic = view === 'classic';
-  try {
-    if (view === 'studio' || classic) localStorage.setItem('homepage-view', view);
-    if (!view) classic = localStorage.getItem('homepage-view') === 'classic';
-  } catch (_) { /* View links also work without local storage. */ }
-  if (classic) return;
+  if (view !== 'studio') return;
 
   const root = document.querySelector('#studio').content;
   const source = document.querySelector('#layout-content');
