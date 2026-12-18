@@ -2,11 +2,13 @@
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" class="gr__xh-liu_github_io">
 
 <head>
-  <link rel="icon" type="image/x-icon" href="figs\accept.png">
+  <link rel="icon" type="image/x-icon" href="figs/accept.png">
   <meta name="keywords" content="Shuai Tan, CS, SJTU, Zoom, Video AI, 谭帅">
   <meta name="description" content="Personal homepage of Shuai Tan, a Video AI Engineer at Zoom in Singapore.">
   <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
   <link rel="stylesheet" href="jemdoc.css" type="text/css">
+  <link rel="stylesheet" href="studio.css">
+  <link rel="preload" href="studio.js" as="script">
   <style type="text/css">
     #news-list.news-collapsed > li:nth-child(n+9) {
       display: none;
@@ -36,6 +38,7 @@
       <tr valign="top">
         <td id="layout-menu">
           <div class="menu-category">menu</div>
+          <div class="menu-item"><a href="?view=studio">Studio view</a></div>
           <div class="menu-item"><a href="https://tanshuai0219.github.io/index.html" class="current">Home</a></div>
           <div class="menu-item"><a href="">Resume</a></div>
         </td>
@@ -475,6 +478,75 @@
   </table>
 
 
+  <template id="studio">
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#overview" aria-label="Shuai Tan home">
+          <svg viewBox="0 0 36 32" fill="currentColor" aria-hidden="true"><path d="M0 25 10 6h6L6 25z" opacity=".47"/><path d="M9 25 19 6h6L15 25z" opacity=".75"/><path d="M18 25 28 6l8 9.5Z"/></svg>
+          Shuai Tan
+        </a>
+        <nav aria-label="Main">
+          <a href="#overview">Overview</a><a href="#selected-publications">Publications</a><a href="#news">News</a><a href="#about">About</a>
+        </nav>
+        <div class="views">
+          <span><svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>Studio</span>
+          <a href="?view=classic"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg>Classic</a>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section id="overview">
+        <div class="wrap hero">
+          <div class="intro">
+            <div class="location"><svg viewBox="0 0 24 24"><path d="M19.5 10c0 5-7.5 12-7.5 12S4.5 15 4.5 10a7.5 7.5 0 0 1 15 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>Singapore</div>
+            <h1>Shuai Tan<span>.</span> <small lang="zh">谭帅</small></h1>
+            <p class="role">Video AI Engineer at <strong>Zoom</strong></p>
+            <p class="focus">I work on digital human generation and video generation<span class="more">, from expressive talking heads to motion control</span>.</p>
+            <div class="links">
+              <a href="mailto:tanshuai0219@outlook.com"><svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m3 6 9 7 9-7"/></svg>Email</a>
+              <a data-link="Scholar"><svg viewBox="0 0 24 24"><path d="M2 9 12 4l10 5-10 5zM6 11v6q6 5 12 0v-6m4-2v7"/></svg>Scholar</a>
+              <a data-link="Github"><svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M12 1A11.2 11.2 0 0 0 8.5 22.8c.55.1.75-.24.75-.54v-2.1c-3.1.7-3.75-1.32-3.75-1.32-.5-1.3-1.23-1.65-1.23-1.65-1-.7.07-.68.07-.68 1.11.08 1.71 1.15 1.71 1.15.99 1.72 2.6 1.22 3.23.93.1-.73.4-1.22.71-1.5-2.48-.28-5.09-1.25-5.09-5.55 0-1.23.44-2.24 1.16-3.02-.11-.28-.5-1.42.11-2.98 0 0 .95-.3 3.08 1.15a10.7 10.7 0 0 1 5.55 0c2.13-1.45 3.07-1.15 3.07-1.15.62 1.56.23 2.7.12 2.98a4.4 4.4 0 0 1 1.16 3.02c0 4.31-2.62 5.26-5.11 5.54.4.34.76 1.04.76 2.09v3.09c0 .3.2.65.76.54A11.2 11.2 0 0 0 12 1Z"/></svg>GitHub</a>
+            </div>
+          </div>
+          <div class="stage">
+            <div class="fallback"></div>
+            <canvas aria-label="Interactive 3D head. Drag or use arrow keys to rotate. Home resets the view." tabindex="0"></canvas>
+            <div class="hud" aria-hidden="true"><i></i><i></i><i></i><i></i>
+              <span><b></b>Live 3D</span>
+              <span><svg viewBox="0 0 24 24"><path d="M5 8a11 5 0 1 0 14 0M5 4v5H0m11-5v11m3-11v11"/></svg>Drag to rotate</span>
+            </div>
+            <div class="controls" role="group" aria-label="Render style">
+              <button data-mode="points"><svg viewBox="0 0 24 24" stroke-width="3" stroke-dasharray=".1 6"><path d="M6 6h14M6 12h14M6 18h14"/></svg>Points</button>
+              <button data-mode="wire"><svg viewBox="0 0 24 24"><path d="m12 2 10 7-4 11H6L2 9zM2 9h20M6 20 12 2l6 18L2 9m20 0L6 20"/></svg>Mesh</button>
+              <button data-mode="solid"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M6 12c0-3 2-5 5-6"/></svg>Solid</button>
+              <button class="play" aria-label="Pause rotation"><svg viewBox="0 0 24 24"><path d="M8 6v12m8-12v12" stroke-width="3"/><path d="m7 5 11 7-11 7z" fill="currentColor"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="wrap">
+        <section class="highlights">
+          <div class="head"><h2>Research Highlights</h2><a href="#selected-publications">All publications <span>↘</span></a></div>
+          <div class="showcase"></div>
+        </section>
+        <section id="papers">
+          <div class="head">
+            <div class="filters" role="group" aria-label="Filter publications">
+              <button aria-pressed="true">All</button><button>Digital humans</button><button>Video generation</button>
+            </div>
+          </div>
+        </section>
+        <section id="news"><h2>News</h2></section>
+        <section id="about"><h2>About me</h2><div class="bio"><div></div></div></section>
+        <div class="credentials"></div>
+      </div>
+    </main>
+    <footer class="wrap">
+      <small>Interactive portrait adapted from <a href="https://github.com/mrdoob/three.js/tree/r169/examples/models/gltf/LeePerrySmith">Infinite, 3D Head Scan</a> by Lee Perry-Smith, <a href="https://www.triplegangers.com/">Triplegangers</a> · <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></small>
+      <a href="#overview">Back to top ↑</a>
+    </footer>
+  </template>
+  <script src="studio.js"></script>
 </body>
 
 </html>
